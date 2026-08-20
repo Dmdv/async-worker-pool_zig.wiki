@@ -10,35 +10,35 @@ It decouples the **nanosecond-critical tick-to-trade fast-path** (quoting and or
 
 ```
                          [ INGRESS NETWORK NIC / BipRing ]
-                                        
-                                         (BookUpdate64 / 64-Byte POD Market Ticks)
-   
-     FAST-PATH TRADING REACTOR (Single-Threaded P-Core, Zero Locks/Syscalls on Path)  
-                                                                                      
-     1. Ingest Market Data Tick (Hardware timestamped via NIC or TSC / now_ns)        
-     2. Update L1-resident Top-of-Book cache (best_bid, best_ask, seq)                
-     3. Evaluate Strategy / Microsecond Alpha logic                                   
-     4. Generate 64-Byte POD OrderSignal64                                            
-   
-                                            
-               
-                (Return Signal to Caller for Egress)                     (Non-Blocking SPSC Fan-Out)
-          
-    CALLER EGRESS / OUTBOUND GATEWAY               ASYNCHRONOUS OFF-PATH PIPELINE               
-                                                                                                
-    • Fast-path decision: ~19 ns                    SpscRing(Risk)    Core 2: Risk Shard 
-    • Caller serializes to Wire / NIC               SpscRing(Audit)   Core 3: Audit Log  
-    • Full Round-Trip Loop: < 600 ns                SpscRing(Telem)   Core 4: Telemetry  
-          
+                                        │
+                                        ▼ (BookUpdate64 / 64-Byte POD Market Ticks)
+   ╔═══════════════════════════════════════════════════════════════════════════════════╗
+   ║  FAST-PATH TRADING REACTOR (Single-Threaded P-Core, Zero Locks/Syscalls on Path)  ║
+   ║                                                                                   ║
+   ║  1. Ingest Market Data Tick (Hardware timestamped via NIC or TSC / now_ns)        ║
+   ║  2. Update L1-resident Top-of-Book cache (best_bid, best_ask, seq)                ║
+   ║  3. Evaluate Strategy / Microsecond Alpha logic                                   ║
+   ║  4. Generate 64-Byte POD OrderSignal64                                            ║
+   ╚════════════════════════════════════════╤══════════════════════════════════════════╝
+                                            │
+               ┌────────────────────────────┴────────────────────────────┐
+               ▼ (Return Signal to Caller for Egress)                    ▼ (Non-Blocking SPSC Fan-Out)
+   ┌────────────────────────────────────────┐       ┌──────────────────────────────────────────────┐
+   │ CALLER EGRESS / OUTBOUND GATEWAY       │       │ ASYNCHRONOUS OFF-PATH PIPELINE               │
+   │                                        │       │                                              │
+   │ • Fast-path decision: ~19 ns           │       │ ├──► SpscRing(Risk)   ──► Core 2: Risk Shard │
+   │ • Caller serializes to Wire / NIC      │       │ ├──► SpscRing(Audit)  ──► Core 3: Audit Log  │
+   │ • Full Round-Trip Loop: < 600 ns       │       │ └──► SpscRing(Telem)  ──► Core 4: Telemetry  │
+   └────────────────────────────────────────┘       └──────────────────────────────────────────────┘
 ```
 
 ---
 
 ## 2. Deep Dive: The 3 Foundational Pillars
 
-###  Pillar 1: Reactor Core (Single-Threaded P-Core)
+### 🏛️ Pillar 1: Reactor Core (Single-Threaded P-Core)
 
-####  The Core Philosophy: "Do Nothing on the Critical Path Except Trading"
+#### 🎯 The Core Philosophy: "Do Nothing on the Critical Path Except Trading"
 In ultra-low-latency electronic trading, **every CPU cycle counts**:
 * A single mutex acquisition costs **25–60 nanoseconds** in the best case, and **microseconds to milliseconds** if the thread context switches.
 * A single Linux/macOS system call (`clock_gettime`, `write`, `futex`) takes **15–50 nanoseconds**.
@@ -50,7 +50,7 @@ The **Trading Reactor Core** solves this by enforcing strict architectural invar
 3. **Zero Inter-Core Locks (Mutexes / Semaphores = 0):** The Reactor never shares state through mutexes or CAS atomic loops with other threads.
 4. **Zero System Calls on Ingress (`processTickWithTs`):** Ingress timestamps can be passed directly from the hardware packet descriptor or NIC ingress timestamp, avoiding OS time calls.
 
-####  Student Analogy: The Formula 1 Pitstop
+#### 💡 Student Analogy: The Formula 1 Pitstop
 > Think of the **Reactor Core** as a Formula 1 race car crossing the finish line. You don't ask the driver to stop mid-race to fill out accounting forms, file tax receipts, or calculate fuel analytics. The driver makes the instantaneous steering decision (buying/selling), sends the signal immediately to the caller for outbound transmission, and passes copies of telemetry over radio to the pit crew (Off-Path workers) without slowing down!
 
 ```zig
@@ -87,45 +87,45 @@ pub inline fn processTickWithTs(self: *Self, update: BookUpdate64, now_ns: u64) 
 
 ---
 
-###  Pillar 2: Off-Path Worker Shards (Risk, Audit, Telemetry)
+### 🛡️ Pillar 2: Off-Path Worker Shards (Risk, Audit, Telemetry)
 
-####  Decoupling Heavy Background Work
+#### 🎯 Decoupling Heavy Background Work
 While the Reactor Core focuses purely on order generation, trading exchanges and regulatory authorities require heavy secondary operations:
 1. **Risk Shard (Worker Core 2):** Tracks real-time portfolio net notional exposure and accumulated position across instruments.
 2. **Audit Shard (Worker Core 3):** Computes rolling binary state checksums and order sequencing for downstream persistence loggers.
 3. **Telemetry Shard (Worker Core 4):** Accumulates transit duration metrics and sample counters for latency profiling and monitoring.
 
-####  Why SPSC Rings Instead of a Shared MPMC Queue?
+#### ⚡ Why SPSC Rings Instead of a Shared MPMC Queue?
 * **Single Producer, Single Consumer (SPSC):** The Reactor is the *sole producer* writing to each ring; each background worker is the *sole consumer* reading from its respective ring.
 * **No CAS (Compare-And-Swap) Loops:** SPSC queues require only **1 acquire-load** and **1 release-store** on cacheline-separated pointers (`head` vs `tail`).
 * **Cacheline Isolation (64-byte padding):** The producer writes to `head` (Cache Line 0), while the worker reads from `tail` (Cache Line 1). This eliminates **False Sharing** between producer and consumer threads while allowing orderly acquire-release synchronization across cachelines.
 
 ```
   TRADING REACTOR (Core 1)              OFF-PATH WORKERS (Cores 2, 3, 4)
-           
-                          [SPSC] Core 2: Portfolio Risk Shard   
-  Writes to 'head'        [SPSC] Core 3: Binary Audit Logger    
-  (Cache Line 0: 64B Pad) [SPSC] Core 4: Latency Telemetry      
-           
+┌──────────────────────────┐           ┌────────────────────────────────┐
+│                          │──[SPSC]──►│ Core 2: Portfolio Risk Shard   │
+│  Writes to 'head'        │──[SPSC]──►│ Core 3: Binary Audit Logger    │
+│  (Cache Line 0: 64B Pad) │──[SPSC]──►│ Core 4: Latency Telemetry      │
+└──────────────────────────┘           └────────────────────────────────┘
                                                 Reads from 'tail'
                                             (Cache Line 1: 64B Pad)
 ```
 
 ---
 
-###  Pillar 3: Non-Blocking Backpressure & Overrun Handling
+### 🌊 Pillar 3: Non-Blocking Backpressure & Overrun Handling
 
-####  What Happens During Market Volatility Bursts?
+#### 🎯 What Happens During Market Volatility Bursts?
 During sudden market events (CPI inflation releases, interest rate decisions, crypto market flash crashes), market data surges from thousands of ticks/sec to **millions of ticks/sec**:
 * The Reactor Core effortlessly processes **4+ million ticks/sec** because its logic is just a few CPU instructions.
 * However, the **Audit Logger** or the **Risk Shard** doing heavier computations may lag behind under burst conditions.
 * Eventually, the 4096-slot SPSC queue between the Reactor and the worker becomes **FULL**.
 
-####  The Critical Question: Should the Reactor Block?
+#### 🚨 The Critical Question: Should the Reactor Block?
 * In web servers (like HTTP/REST), you use *blocking backpressure* (making the client wait).
 * **IN HFT, BLOCKING IS FATAL:** If the Reactor thread blocks waiting for a background worker to free a slot, your order arrives at the exchange late, resulting in severe financial slippage (adverse selection).
 
-####  AWP Backpressure Strategy: Non-Blocking Overrun Bypass
+#### 🛡️ AWP Backpressure Strategy: Non-Blocking Overrun Bypass
 In AWP, the Reactor Core **NEVER BLOCKS**:
 1. When fanout occurs, the Reactor executes `ring.claim()`.
 2. If `claim()` returns `null` (ring full), the Reactor **does not spin or wait**.
@@ -147,7 +147,7 @@ inline fn fanOutNonBlocking(self: *Self, signal: OrderSignal64) void {
 }
 ```
 
-####  Backpressure Strategy Comparison Matrix
+#### 📊 Backpressure Strategy Comparison Matrix
 
 | Strategy | Behavior on Queue Full | Impact on Fast-Path Latency | Data Integrity Guarantee | Best Use Case |
 | :--- | :--- | :--- | :--- | :--- |

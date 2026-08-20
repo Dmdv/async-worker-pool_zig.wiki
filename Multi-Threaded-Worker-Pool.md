@@ -8,11 +8,11 @@ AWP includes a multi-threaded async worker pool designed for parallel task execu
 
 ```
 [ Ingress Dispatcher ]
-         
-          [ Shard Ring 0 ]  Worker Thread 0 (Pinned P-Core)
-          [ Shard Ring 1 ]  Worker Thread 1 (Pinned P-Core)
-          [ Shard Ring 2 ]  Worker Thread 2 (Pinned P-Core)
-          [ Shard Ring 3 ]  Worker Thread 3 (Pinned P-Core)
+         │
+         ├──► [ Shard Ring 0 ] ──► Worker Thread 0 (Pinned P-Core)
+         ├──► [ Shard Ring 1 ] ──► Worker Thread 1 (Pinned P-Core)
+         ├──► [ Shard Ring 2 ] ──► Worker Thread 2 (Pinned P-Core)
+         └──► [ Shard Ring 3 ] ──► Worker Thread 3 (Pinned P-Core)
 ```
 
 Each worker owns an isolated lock-free ring buffer, eliminating lock contention between worker threads. Tasks are assigned via deterministic hashing or round-robin distribution.

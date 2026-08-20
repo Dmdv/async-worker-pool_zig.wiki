@@ -12,30 +12,30 @@ AWP solves these systemic bottlenecks through four distinct architectural layers
 
 ```
                                   [ Ingress Network NIC / BipRing ]
-                                                
-                                                 (64B Top-of-Book Ticks)
-    
-      FAST-PATH TRADING REACTOR (Single P-Core, Zero Locks, Zero Syscalls)                  
-                                                                                            
-      1. Ingest Market Data Tick (BookUpdate64) with nanosecond hardware timestamp          
-      2. Compute In-Place Alpha / Strategy Execution Signal                                 
-      3. Generate 64-Byte OrderSignal64                                                     
-    
-                                                
-                 
-                                                                              
+                                                │
+                                                ▼ (64B Top-of-Book Ticks)
+    ┌────────────────────────────────────────────────────────────────────────────────────────┐
+    │  FAST-PATH TRADING REACTOR (Single P-Core, Zero Locks, Zero Syscalls)                  │
+    │                                                                                        │
+    │  1. Ingest Market Data Tick (BookUpdate64) with nanosecond hardware timestamp          │
+    │  2. Compute In-Place Alpha / Strategy Execution Signal                                 │
+    │  3. Generate 64-Byte OrderSignal64                                                     │
+    └───────────────────────────────────────────┬────────────────────────────────────────────┘
+                                                │
+                 ┌──────────────────────────────┴──────────────────────────────┐
+                 ▼                                                             ▼
      [ DIRECT FAST-PATH EGRESS ]                                  [ NON-BLOCKING FAN-OUT ]
       Zero-Hop Gateway Egress                                      Zero-Lock SPSC Queue Feed
       Latency: 247.78 ns                                           Overrun-Safe (Zero Blocking)
-                                                                               
-                                                                               
-                                            
-                                              OFF-PATH PIPELINE (Worker Cores 2, 3, 4)      
-                                                                                            
-                                              Core 2: Real-time Portfolio Risk & Margin     
-                                              Core 3: Binary FIX/PCAP Audit Logging         
-                                              Core 4: Tick-to-Trade Telemetry & Latency     
-                                            
+                                                                               │
+                                                                               ▼
+                                            ┌────────────────────────────────────────────────┐
+                                            │  OFF-PATH PIPELINE (Worker Cores 2, 3, 4)      │
+                                            │                                                │
+                                            │  Core 2: Real-time Portfolio Risk & Margin     │
+                                            │  Core 3: Binary FIX/PCAP Audit Logging         │
+                                            │  Core 4: Tick-to-Trade Telemetry & Latency     │
+                                            └────────────────────────────────────────────────┘
 ```
 
 ---
@@ -66,7 +66,7 @@ Decouples ultra-fast order generation (**~247 ns tick-to-trade**) from auxiliary
 | **Tier 1: Pure Pointer SPSC** | `SpscRing(*Frame)` | 8 B | **171.76 M ops/s** | **5.82 ns** | 1.37 GB/s |
 | **Tier 2: Top-of-Book Market Quotes** | `Spsc64Ring(BookUpdate64)` | 64 B POD | **28.54 M ops/s** | **35.03 ns** | 1.82 GB/s |
 | **Tier 3: Network Packet Ingress** | Variable-Length `BipRing` | 64B – 1400B MTU | **14.21 M pkts/s** | **70.38 ns** | **~8.52 GB/s** |
-| **Tier 4: Tick-to-Trade Fast-Path** | `TradingReactor` + Off-Path | `BookUpdate64`  `OrderSignal64` | **4.04 M ticks/s** | **247.78 ns** | Multi-Threaded |
+| **Tier 4: Tick-to-Trade Fast-Path** | `TradingReactor` + Off-Path | `BookUpdate64` ➔ `OrderSignal64` | **4.04 M ticks/s** | **247.78 ns** | Multi-Threaded |
 
 ### 2. Tail Latency Distribution (1,000,000 Messages)
 

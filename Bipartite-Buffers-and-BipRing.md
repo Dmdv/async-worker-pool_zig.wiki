@@ -12,18 +12,18 @@ The buffer alternates dynamically between **Region A** (tail of buffer) and **Re
 
 ```
 1. Initial Sequential Allocations in Region A:
-
- Packet 1 (1400B)  Packet 2 (512B)  [Free Space (600B)]  
-
-                                                           
+┌───────────────────────────────────────────────────────────┐
+│ Packet 1 (1400B) │ Packet 2 (512B) │ [Free Space (600B)]  │
+└───────────────────────────────────────────────────────────┘
+▲                                                           ▲
 read_a = 0                                       write_a = 1912
 
 2. Packet 3 (1400B) arrives. Does not fit in 600B of Region A!
    BipBuffer wraps cleanly to Region B at index 0:
-
- Packet 3 (1400B)  [Free]  P1 (1400B)  P2 (512B)  [A]  
-
-                          
+┌───────────────────────────────────────────────────────────┐
+│ Packet 3 (1400B) │ [Free] │ P1 (1400B) │ P2 (512B) │ [A]  │
+└───────────────────────────────────────────────────────────┘
+▲                  ▲        ▲
 0: Region B        write_b  read_a (Consumer still reading A)
 
 3. Consumer finishes Region A -> switches to Region B.

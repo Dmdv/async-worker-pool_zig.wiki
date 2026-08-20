@@ -38,21 +38,21 @@ This document provides a deep, definitive architectural reference on the memory 
 To achieve deterministic sub-microsecond latency ($< 300\text{ ns}$ mean, sub-microsecond $p99$), software must be mechanically sympathetic to modern CPU microarchitecture and OS memory subsystems:
 
 ```
-
-                        CPU CORE (x86_64 / Apple Silicon)               
-                                                                        
-  Registers: ~0.2 ns (1 cycle)                                          
-  L1d Cache: 64 KB, ~1.0 ns (3–4 cycles)    64-byte Cache Line        
-  L2 Cache : 4–16 MB, ~3.5 ns (12–14 cycles)                            
-  L3 / LLC : 24–64 MB, ~12–20 ns (40–60 cycles)                         
-
-                                     Cache Miss / Cross-Socket Bus Access
-
-                        MAIN MEMORY (DRAM & NUMA)                       
-  Local NUMA DRAM Latency : 50–70 ns                                    
-  Remote NUMA UPI/QPI Bus : 100–140 ns (+30–60 ns penalty)              
-  TLB Miss 4-Level Page Table Walk: 15–200 ns                           
-
+┌────────────────────────────────────────────────────────────────────────┐
+│                        CPU CORE (x86_64 / Apple Silicon)               │
+│                                                                        │
+│  Registers: ~0.2 ns (1 cycle)                                          │
+│  L1d Cache: 64 KB, ~1.0 ns (3–4 cycles)   ── 64-byte Cache Line        │
+│  L2 Cache : 4–16 MB, ~3.5 ns (12–14 cycles)                            │
+│  L3 / LLC : 24–64 MB, ~12–20 ns (40–60 cycles)                         │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ Cache Miss / Cross-Socket Bus Access
+┌───────────────────────────────────▼────────────────────────────────────┐
+│                        MAIN MEMORY (DRAM & NUMA)                       │
+│  Local NUMA DRAM Latency : 50–70 ns                                    │
+│  Remote NUMA UPI/QPI Bus : 100–140 ns (+30–60 ns penalty)              │
+│  TLB Miss 4-Level Page Table Walk: 15–200 ns                           │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 Every memory access that misses L1/L2 cache, crosses a 4KB page boundary, or crosses a NUMA interconnect introduces catastrophic non-deterministic latency spikes.
@@ -121,17 +121,17 @@ In multi-socket servers (e.g., dual AMD EPYC or Intel Xeon), each CPU socket con
 
 ```
        Socket 0 (NUMA Node 0)                        Socket 1 (NUMA Node 1)
-         
- [Core 0] [Core 1] ... [Core 15]             [Core 16] [Core 17] ... [Core 31] 
-      Local L3 Cache (32 MB)                       Local L3 Cache (32 MB)      
-                                                                             
-      Local Memory Controller                     Local Memory Controller      
-         
-                                                               
+┌───────────────────────────────────┐         ┌───────────────────────────────────┐
+│ [Core 0] [Core 1] ... [Core 15]   │         │ [Core 16] [Core 17] ... [Core 31] │
+│      Local L3 Cache (32 MB)       │         │       Local L3 Cache (32 MB)      │
+│                 │                 │         │                 │                 │
+│      Local Memory Controller      │         │      Local Memory Controller      │
+└─────────────────┬─────────────────┘         └─────────────────┬─────────────────┘
+                  │                                             │
          [Local DRAM Node 0]                           [Local DRAM Node 1]
          Latency: ~55 ns                               Latency: ~55 ns
-                                                               
-                   UPI / Infinity Fabric 
+                  ▲                                             ▲
+                  └──────────── UPI / Infinity Fabric ──────────┘
                                Remote Access Penalty: +45-60 ns
 ```
 
@@ -189,16 +189,16 @@ On Linux, `pthread_cond_wait` maps internally to the `sys_futex()` kernel syscal
 To completely eliminate `malloc`/`free` while maintaining strict spatial locality, the C engine implements **Page-Aligned Ring Slabs**.
 
 ```
-
-                             awp_ring_t (Worker Queue)                               
-
-  enqueue_pos (alignas 64)              dequeue_pos (alignas 64)                    
-
-  cells: []awp_cell_t  (Packed 16 bytes: atomic_size_t sequence + awp_frame_t *data) 
-
-  frames: []awp_frame_t (Page-Aligned 4096-byte Contiguous Slab)                     
-  [ Frame 0 ] [ Frame 1 ] [ Frame 2 ] ... [ Frame N-1 ]                              
-
+┌─────────────────────────────────────────────────────────────────────────────────────┐
+│                             awp_ring_t (Worker Queue)                               │
+├──────────────────────────────────────┬──────────────────────────────────────────────┤
+│  enqueue_pos (alignas 64)            │  dequeue_pos (alignas 64)                    │
+├──────────────────────────────────────┴──────────────────────────────────────────────┤
+│  cells: []awp_cell_t  (Packed 16 bytes: atomic_size_t sequence + awp_frame_t *data) │
+├─────────────────────────────────────────────────────────────────────────────────────┤
+│  frames: []awp_frame_t (Page-Aligned 4096-byte Contiguous Slab)                     │
+│  [ Frame 0 ] [ Frame 1 ] [ Frame 2 ] ... [ Frame N-1 ]                              │
+└─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### Key Mechanical Properties:
@@ -291,22 +291,22 @@ The Rust FFI crate (`awp-zig-rs`) wraps the C ABI in safe, idiomatic Rust RAII s
 ### 7.1 Two-Phase Claim & Commit Pattern
 
 ```
-
-  1. Claim Phase: pool.claim(shard)                                     
-     - Atomically reserves slot 'pos' in target shard ring              
-     - Returns ClaimGuard<'a> holding mutable reference to slot frame   
-
-                                     Direct in-place writing
-
-  2. User In-Place Write: guard.write_struct(&update)                   
-     - Zero intermediate allocations, Zero intermediate copies          
-
-                                     Commit Phase
-
-  3. Commit Phase: guard.commit()                                       
-     - Atomic store cell.sequence = pos + 1 (release barrier)           
-     - Slot becomes visible to worker thread instantly                  
-
+┌────────────────────────────────────────────────────────────────────────┐
+│  1. Claim Phase: pool.claim(shard)                                     │
+│     - Atomically reserves slot 'pos' in target shard ring              │
+│     - Returns ClaimGuard<'a> holding mutable reference to slot frame   │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ Direct in-place writing
+┌───────────────────────────────────▼────────────────────────────────────┐
+│  2. User In-Place Write: guard.write_struct(&update)                   │
+│     - Zero intermediate allocations, Zero intermediate copies          │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ Commit Phase
+┌───────────────────────────────────▼────────────────────────────────────┐
+│  3. Commit Phase: guard.commit()                                       │
+│     - Atomic store cell.sequence = pos + 1 (release barrier)           │
+│     - Slot becomes visible to worker thread instantly                  │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 7.2 Safe RAII Drop Semantics

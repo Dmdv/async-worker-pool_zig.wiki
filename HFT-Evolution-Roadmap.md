@@ -37,7 +37,7 @@ flowchart TD
 ## Evolution Phases & Implementation Milestones
 
 ### Phase 1: Hardware-Level Hardening, CPU Hints & Zero-TLB Memory Subsystem
-**Status:** `[x] COMPLETED & VERIFIED` (See full specification: [`docs/PHASE1_HARDWARE_SPECIFICATION.md`](PHASE1_HARDWARE_SPECIFICATION.md))
+**Status:** `[x] COMPLETED & VERIFIED` (See full specification: [`docs/PHASE1_HARDWARE_SPECIFICATION.md`](Phase1-Hardware-Specification))
 
 > **Priority Goal:** Eliminate tail latency jitter spikes (p99/p99.9) by optimizing hardware cache residency, page translation, and CPU instruction pipelines.
 
@@ -141,7 +141,7 @@ flowchart TD
 
 ---
 
-### Phase 4: Hybrid Fast-Path & Off-Path Worker Architecture — `[COMPLETED]` (See full specification: [`docs/Phase4-Reactor-Specification`](Phase4-Reactor-Specification))
+### Phase 4: Hybrid Fast-Path & Off-Path Worker Architecture — `[COMPLETED]` (See full specification: [`docs/PHASE4_REACTOR_SPECIFICATION.md`](Phase4-Reactor-Specification))
 
 - **Objective:** Decouple critical tick-to-trade order execution (Zero-Hop Fast-Path) from post-trade compliance, portfolio risk, and audit persistence.
 - **Architecture & Primitives:**
@@ -162,7 +162,7 @@ flowchart TD
 
 ---
 
-### Phase 5: End-to-End Tick-to-Execution Engine & Full-Loop Telemetry — `[COMPLETED]` (See full specification: [`docs/PHASE5_E2E_SPECIFICATION.md`](PHASE5_E2E_SPECIFICATION.md))
+### Phase 5: End-to-End Tick-to-Execution Engine & Full-Loop Telemetry — `[COMPLETED]` (See full specification: [`docs/PHASE5_E2E_SPECIFICATION.md`](Phase5-E2E-Specification))
 
 - **Objective:** Measure and optimize the complete end-to-end trading loop with nanosecond precision: from market data ingress to order signal generation, wire encoding, simulated exchange matching, acknowledgment ingress, and portfolio position accounting.
 - **Architecture & Primitives:**
